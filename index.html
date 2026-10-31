@@ -471,13 +471,21 @@
       return new Intl.DateTimeFormat('en-US', {year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date(`${value}T12:00:00`));
     }
     function tableValues() {
-      return resultRows().map(row => [
-        row.locations.join(', '),
-        row.item,
-        row.count === null ? "MISSING" : formatNumber(row.count),
-        row.par === null ? "—" : formatNumber(row.par),
-        row.toOrder && row.toOrder > 0 ? row.toOrder : "—"
-      ]);
+      // One row per location step, so the copied count keeps the
+      // Walk In / freezer split for multi-location items instead of
+      // collapsing them into a single summed row. Single-location
+      // items are unchanged. Par / To Order apply to the item total
+      // (computed from the sheet), so split rows leave them blank.
+      return inventory.flatMap((item, itemIndex) => {
+        const indexes = steps.map((step, index) => step.itemIndex === itemIndex ? index : -1).filter(index => index >= 0);
+        if (indexes.length <= 1) {
+          const value = indexes.length ? parseCount(counts[indexes[0]]) : null;
+          const par = parseCount(item.par);
+          const toOrder = value !== null && par !== null ? Math.max(0, Math.ceil(par - value)) : null;
+          return [[item.locations.join(', '), item.item, value === null ? "MISSING" : formatNumber(value), par === null ? "—" : formatNumber(par), toOrder && toOrder > 0 ? toOrder : "—"]];
+        }
+        return indexes.map(index => [steps[index].location, item.item, parseCount(counts[index]) === null ? "MISSING" : formatNumber(parseCount(counts[index])), "—", "—"]);
+      });
     }
     function downloadCsv() {
       const rows = [["Counted By","Date","Location","Item","Count","Par","To Order"], ...tableValues().map(row => [countedBy, displayDate(countDate), ...row])];
