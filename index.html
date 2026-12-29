@@ -71,6 +71,15 @@
       border: 2px solid var(--line); border-radius: 11px; background: var(--bg); color: var(--ink);
     }
     .setup-error { min-height: 21px; margin: 12px 0 4px; color: var(--accent-strong); font-size: .88rem; }
+    .tuesday-banner {
+      margin: 0 0 20px; padding: 18px; border-radius: 12px; background: var(--accent);
+      color: white; font-size: 1.25rem; font-weight: 800; line-height: 1.35;
+    }
+    .tuesday-banner.hidden, .box-note.hidden { display: none; }
+    .box-note {
+      margin: 0 0 22px; padding: 16px 18px; border-radius: 12px; background: var(--accent);
+      color: white; font-size: 1.3rem; font-weight: 800; line-height: 1.35;
+    }
     .start-button {
       width: 100%; min-height: 56px; border: 0; border-radius: 12px; background: var(--accent); color: white;
       font-weight: 800; cursor: pointer;
@@ -242,6 +251,7 @@
               <input class="field-input" id="countDate" name="countDate" type="date" required>
             </label>
           </div>
+          <p class="tuesday-banner hidden" id="tuesdayBanner">Tuesday pizza box count — Vince needs to know what pizza boxes are. Count the 12&Prime;, 16&Prime; and 18&Prime; cases in Dry Storage tonight.</p>
           <p class="setup-error" id="setupError" role="alert"></p>
           <button class="start-button" id="startButton" type="button">Start inventory</button>
         </div>
@@ -262,6 +272,7 @@
             </div>
             <h1 id="itemName"></h1>
             <p class="unit">Count in <strong id="unitName"></strong></p>
+            <p class="box-note hidden" id="boxNote">Tuesday pizza box count — Vince needs to know what pizza boxes are. Count every case here, even if it is zero.</p>
             <label class="count-label" for="countInput">How many are here?</label>
             <div class="count-row">
               <button class="stepper" id="minus" type="button" aria-label="Subtract one">−</button>
@@ -330,9 +341,29 @@
 
     const locationOrder = ["Walk In Fridge", "Sandwich Prep", "Under table next to stove", "Dry Storage", "Big Freezer", "Small Freezer", "Office Corner"];
     const rank = name => { const i = locationOrder.indexOf(name); return i === -1 ? 99 : i; };
-    const steps = inventory.flatMap((row, itemIndex) => row.locations.map(location => ({ itemIndex, item: row.item, unit: row.unit, location })))
-      .sort((a, b) => rank(a.location) - rank(b.location) || a.itemIndex - b.itemIndex);
-    const counts = Array(steps.length).fill("");
+    // Pizza boxes are counted Tuesdays only (Vince, 2026-12-28): on
+    // Tuesday they pop up and must be counted before sending; every
+    // other night they are not in the count at all (never sent as
+    // zero). The weekday comes from the inventory date picked on the
+    // setup screen (defaults to today in America/Los_Angeles), so a
+    // Tuesday count finished after midnight still asks for boxes if
+    // the date is left/set to Tuesday.
+    const isPizzaBox = item => /^Pizza Box (12|16|18)"/.test(item);
+    const isTuesdayDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "") &&
+      new Date(`${value}T12:00:00Z`).getUTCDay() === 2;
+    let steps = [];
+    let counts = [];
+    let locations = [];
+    function buildSteps(dateValue) {
+      const tuesday = isTuesdayDate(dateValue);
+      steps = inventory.flatMap((row, itemIndex) =>
+        (tuesday || !isPizzaBox(row.item))
+          ? row.locations.map(location => ({ itemIndex, item: row.item, unit: row.unit, location }))
+          : [])
+        .sort((a, b) => rank(a.location) - rank(b.location) || a.itemIndex - b.itemIndex);
+      counts = Array(steps.length).fill("");
+      locations = locationOrder.filter(loc => steps.some(s => s.location === loc));
+    }
     let current = 0;
     let view = "setup";
     let countedBy = "";
@@ -362,8 +393,9 @@
     };
     const saveInput = () => { counts[current] = countInput.value.trim(); updateProgress(); };
     const completed = () => counts.filter(v => parseCount(v) !== null).length;
-    const locations = locationOrder.filter(loc => steps.some(s => s.location === loc));
     function resultRows() {
+      // Items with no step tonight (pizza boxes on a non-Tuesday) are
+      // left out entirely - never shown or sent as zero/missing.
       return inventory.map((item, itemIndex) => {
         const indexes = steps.map((step, index) => step.itemIndex === itemIndex ? index : -1).filter(index => index >= 0);
         const values = indexes.map(index => parseCount(counts[index]));
@@ -373,7 +405,22 @@
         const toOrder = count !== null && par !== null ? Math.max(0, Math.ceil(par - count)) : null;
         const firstMissing = indexes.find(index => parseCount(counts[index]) === null);
         return { ...item, itemIndex, indexes, count, par, toOrder, editIndex: firstMissing !== undefined ? firstMissing : indexes[0] };
-      });
+      }).filter(row => row.indexes.length > 0);
+    }
+    function missingBoxSteps() {
+      return steps.map((s, i) => ({...s, index:i}))
+        .filter(s => isPizzaBox(s.item) && parseCount(counts[s.index]) === null);
+    }
+    // Tuesday: pizza boxes are required before the count can be sent.
+    function guardSubmit() {
+      if (!isTuesdayDate(countDate)) return true;
+      const missing = missingBoxSteps();
+      if (!missing.length) return true;
+      alert("I need to know what pizza boxes are.\n\nCount the " +
+        missing.map(s => s.item).join(", ") + " cases in Dry Storage first — even if it is zero.");
+      current = missing[0].index;
+      showCount();
+      return false;
     }
 
     function renderRoute() {
@@ -407,6 +454,7 @@
       $("locationName").querySelector("span").textContent = step.location;
       $("stepNumber").textContent = `${current + 1} / ${steps.length}`;
       $("itemName").textContent = step.item;
+      $("boxNote").classList.toggle("hidden", !isPizzaBox(step.item));
       $("unitName").textContent = step.unit.toLowerCase() + (step.unit.toLowerCase().endsWith('s') ? '' : 's');
       countInput.value = counts[current];
       $("backButton").disabled = current === 0;
@@ -442,7 +490,10 @@
       $("reviewSummary").textContent = `${completed()} of ${steps.length} locations counted.`;
       $("reviewByline").textContent = `Counted by ${countedBy} · ${displayDate(countDate)}`;
       $("missingWarning").style.display = missing.length ? "block" : "none";
-      $("missingWarning").textContent = missing.length ? `${missing.length} location count${missing.length === 1 ? '' : 's'} still missing. Tap an item in the table to finish it.` : "";
+      const boxesMissing = missingBoxSteps();
+      $("missingWarning").textContent = boxesMissing.length
+        ? `Tuesday pizza boxes still missing: ${boxesMissing.map(s => s.item).join(", ")}. Vince needs to know what pizza boxes are — count them before sending.`
+        : missing.length ? `${missing.length} location count${missing.length === 1 ? '' : 's'} still missing. Tap an item in the table to finish it.` : "";
       $("resultsBody").innerHTML = resultRows().map(row => {
         const count = row.count === null ? "Missing" : formatNumber(row.count);
         const par = row.par === null ? "—" : formatNumber(row.par);
@@ -478,6 +529,7 @@
       // (computed from the sheet), so split rows leave them blank.
       return inventory.flatMap((item, itemIndex) => {
         const indexes = steps.map((step, index) => step.itemIndex === itemIndex ? index : -1).filter(index => index >= 0);
+        if (indexes.length === 0) return []; // not counted tonight (pizza boxes, non-Tuesday)
         if (indexes.length <= 1) {
           const value = indexes.length ? parseCount(counts[indexes[0]]) : null;
           const par = parseCount(item.par);
@@ -534,6 +586,12 @@
     $("today").textContent = new Intl.DateTimeFormat('en-US', {weekday:'long', month:'long', day:'numeric', timeZone:'America/Los_Angeles'}).format(now);
     const defaultDateValue = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
     $("countDate").value = defaultDateValue;
+    function updateTuesdayBanner() {
+      $("tuesdayBanner").classList.toggle("hidden", !isTuesdayDate($("countDate").value));
+    }
+    updateTuesdayBanner();
+    $("countDate").addEventListener("change", updateTuesdayBanner);
+    $("countDate").addEventListener("input", updateTuesdayBanner);
     function startCount() {
       const name = $("counterName").value.trim();
       const date = $("countDate").value || defaultDateValue;
@@ -544,6 +602,8 @@
       }
       countedBy = name;
       countDate = date;
+      buildSteps(countDate);
+      current = 0;
       $("setupError").textContent = "";
       showCount();
     }
@@ -568,6 +628,7 @@
       $("routeToggle").textContent = open ? "Hide route" : "View route";
     });
     $("shareButton").addEventListener("click", async () => {
+      if (!guardSubmit()) return;
       const text = summaryText();
       if (navigator.share) {
         try {
@@ -582,6 +643,7 @@
       }
     });
     $("sendButton").addEventListener("click", async () => {
+      if (!guardSubmit()) return;
       const copied = await copyText(summaryText());
       leavingForSend = true;
       if (copied) {
@@ -592,8 +654,9 @@
         openTextApp();
       }
     });
-    $("downloadButton").addEventListener("click", downloadCsv);
+    $("downloadButton").addEventListener("click", () => { if (guardSubmit()) downloadCsv(); });
     $("copyButton").addEventListener("click", async () => {
+      if (!guardSubmit()) return;
       const copied = await copyText(summaryText());
       showToast(copied ? "Count list copied" : "Copy did not work — download instead");
     });
